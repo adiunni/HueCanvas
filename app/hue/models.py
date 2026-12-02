@@ -33,7 +33,7 @@ class Settings(BaseModel):
     beat_every: Literal[1, 2, 4] = 1
     flash_trigger: Literal['bpm', 'beat_drums', 'percussion', 'bands', 'frequency', 'bass', 'bass_drums'] = 'bpm'
     flash_pattern: Literal['together', 'staggered'] = 'together'
-    roll_max_hz: float = Field(default=8, ge=3, le=8)
+    roll_max_hz: float = Field(default=8, ge=3, le=10)
     flash_sensitivity: float = Field(default=50, ge=1, le=100)
     drum_isolation: Literal['stems', 'fast'] = 'stems'
     white_response: Literal['music', 'steady'] = 'music'
@@ -42,6 +42,9 @@ class Settings(BaseModel):
     pulse_palette: Literal['cycle', 'fixed'] = 'cycle'
     palette_every: Literal[1, 2, 4, 8] = 4
     timing_offset_ms: float = Field(default=0, ge=0, le=250)
+    stream_fps: Literal[20, 25, 50] = 20
+    fast_effects: bool = False
+    fast_max_hz: float = Field(default=8, ge=3, le=10)
     drop_response: Literal['accent', 'off'] = 'accent'
     palette_size: int = Field(default=4, ge=2, le=6)
     bass_threshold_db: float = Field(default=-15, ge=-90, le=0)

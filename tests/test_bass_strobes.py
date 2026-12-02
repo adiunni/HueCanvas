@@ -127,12 +127,13 @@ def test_bass_engine_starts_without_bpm_and_only_flashes_color_bulbs(monkeypatch
     async def scenario():
         client=MockClient();engine=Engine(client);engine.audio=Audio()
         engine.settings=Settings(mode='beat_flash',flash_trigger='bass',flash_pattern='staggered',bpm_source='audio')
-        with pytest.raises(ValueError,match='Start listening'): await engine.start()
+        with pytest.raises(ValueError,match='press Listen'): await engine.start()
         engine.audio.running=True
         await engine.start()
         rest_count=len(client.commands)
         assert [light.brightness for light in client.lights[:2]]==[12,12]
         engine.audio.events=[hit(1,200.)]
+        now[0]=200.05  # the first frame deadline after Start
         await engine.apply()
         assert [light.brightness for light in client.lights[:2]]==[60,12]
         now[0]=200.5;engine.audio.events.append(hit(2,200.5))
@@ -159,6 +160,7 @@ def test_stopping_audio_pauses_bass_flashes_even_with_manual_bpm(monkeypatch,tmp
     monkeypatch.setattr(main,'input_devices',lambda:[{'id':1,'name':'BlackHole 2ch','loopback':True}])
     with TestClient(main.app) as client:
         assert client.put('/api/settings',json={'mode':'beat_flash','flash_trigger':'bass_drums','flash_pattern':'staggered','bpm_source':'manual'}).status_code==200
+        assert client.post('/api/audio/start',json={'device_id':1}).status_code==200
         assert client.post('/api/control/start').status_code==200 and main.audio.running
         assert client.post('/api/audio/stop').status_code==200
         state=client.get('/api/state').json()

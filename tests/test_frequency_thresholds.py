@@ -125,7 +125,8 @@ def test_engine_runs_threshold_pulses_before_bpm_without_fast_white_requests(mon
             await engine.start()
             assert [light.brightness for light in engine.client.lights[:2]] == [12, 12]
             count = len(engine.client.commands)
-            engine.audio.events = [dict(id=1, at=100., kind='frequency_bass', strength=1.)]
+            now[0]=100.05
+            engine.audio.events = [dict(id=1, at=now[0], kind='frequency_bass', strength=1.)]
             await engine.apply()
             assert [light.brightness for light in engine.client.lights[:2]] == [60, 12]
             now[0] = 100.5

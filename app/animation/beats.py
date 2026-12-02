@@ -4,22 +4,24 @@ def effective_division(bpm, division, per_minute=180):
     # Keep hard flashes below three per second while retaining beat multiples.
     return division * max(1, math.ceil(bpm/(per_minute*division)))
 
-def gentle_division(bpm, division):
+def gentle_division(bpm, division, max_hz=4):
     # Gentle pulses stay at or below four per second (240 BPM): the 20 fps
     # stream needs about five frames to draw a smooth swell.
-    return effective_division(bpm, division, 240)
+    return effective_division(bpm, division, 60*max_hz)
 
-def pulse_factor(mode, bpm, now, phase_at, division=1, low=.2):
-    division = effective_division(bpm,division) if mode=='beat_flash' else gentle_division(bpm,division)
+def pulse_factor(mode, bpm, now, phase_at, division=1, low=.2, *, max_hz=None):
+    division = effective_division(bpm,division,60*(max_hz or 3)) if mode=='beat_flash' else gentle_division(bpm,division,max_hz or 4)
     phase = ((now-phase_at)/(60/bpm*division)) % 1
     if mode=='beat_flash': return 1 if phase < .3 else low
     return low + (1-low)*(.5+.5*math.cos(2*math.pi*phase))
 
 
-def clock_flash_factors(bpm, now, phase_at, count, pattern, division=1, low=.2, *, accent=False):
-    high = pulse_factor('beat_flash', bpm, now, phase_at, division, low)
-    period = 60/bpm*effective_division(bpm, division)
-    if accent:high=1 if ((now-phase_at)/period)%1<.45 else low
+def clock_flash_factors(bpm, now, phase_at, count, pattern, division=1, low=.2, *, accent=False, max_hz=3):
+    high = pulse_factor('beat_flash', bpm, now, phase_at, division, low,max_hz=max_hz)
+    period = 60/bpm*effective_division(bpm, division,60*max_hz)
+    # Faster opt-in clocks keep both halves of the cycle visible.
+    if max_hz>3:high=1 if ((now-phase_at)/period)%1<.5 else low
+    if accent and max_hz<=3:high=1 if ((now-phase_at)/period)%1<.45 else low
     active = math.floor((now-phase_at)/period) % count if count else 0
     return [high if pattern=='together' or i==active else low for i in range(count)]
 
@@ -34,7 +36,7 @@ class HitFlashes:
         self.index = 0; self.flashes = 0; self.qualifying_hits = 0
         self.last_attack = -math.inf;self.active={}
 
-    def factors(self, hits, now, count, trigger, pattern, sensitivity=50, division=1, low=.2, *, mode='beat_flash', offset=0, period=.5, accent=False, roll_max_hz=8):
+    def factors(self, hits, now, count, trigger, pattern, sensitivity=50, division=1, low=.2, *, mode='beat_flash', offset=0, period=.5, accent=False, roll_max_hz=8, fast_max_hz=None):
         threshold = 1.3+(100-sensitivity)*.025
         for hit in hits:
             if hit['id'] <= self.cursor: continue
@@ -55,15 +57,21 @@ class HitFlashes:
             if (self.qualifying_hits-1) % division: continue
             rolling = trigger in ('percussion','bands','rolls') and hit.get('roll',False)
             rate = min(8,max(3,roll_max_hz)) if rolling else 3
-            gap = 1/rate if mode=='beat_flash' else .08
+            if fast_max_hz is not None:rate=min(fast_max_hz,roll_max_hz) if rolling else fast_max_hz
+            gap = 1/rate if mode=='beat_flash' else max(.08,1/fast_max_hz) if fast_max_hz is not None else .08
             # Quantized 10 ms onset timestamps can differ slightly from a roll's
             # beat interval. Delay a near-boundary hit, never exceed the cap.
             tolerance = .015 if rolling and mode=='beat_flash' else 0
             if at-self.last_flash < gap-tolerance-1e-9: continue
             began = max(at,self.last_flash+gap)
+            if mode=='beat_flash' and fast_max_hz is not None:
+                # Late confirmations must leave a low interval rather than merge
+                # several rapid attacks into a continuously bright frame.
+                began=max(began,self.until+.5/rate)
             self.index = self.flashes % max(1, count); self.flashes += 1
             self.last_flash = began
             width = min(.15 if accent else .1, max(.05,.4/rate)) if rolling else (.15 if accent else .1)
+            if fast_max_hz is not None:width=.5/rate
             # Drum confirmation can arrive after the attack; a sharp flash keeps
             # its full width from the first rendered frame. Spacing uses `began`,
             # and gentle pulses still join their envelope partway through.
@@ -173,9 +181,9 @@ class BeatLock:
         return 60/self.period, self.anchor
 
 
-def clock_gentle_factors(bpm, now, phase_at, count, pattern, division=1, low=.2):
-    if pattern=='together' or count<=1:return [pulse_factor('beat_gentle',bpm,now,phase_at,division,low)]*count
-    period=60/bpm*gentle_division(bpm,division)
+def clock_gentle_factors(bpm, now, phase_at, count, pattern, division=1, low=.2, *, max_hz=4):
+    if pattern=='together' or count<=1:return [pulse_factor('beat_gentle',bpm,now,phase_at,division,low,max_hz=max_hz)]*count
+    period=60/bpm*gentle_division(bpm,division,max_hz)
     cycle=period*max(1,count)
     factors=[]
     for i in range(count):

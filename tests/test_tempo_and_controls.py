@@ -112,7 +112,7 @@ def test_white_lights_use_their_own_floor_and_pattern(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_start_listens_only_for_music_looks(monkeypatch, tmp_path):
+def test_capture_requires_listen_even_for_music_looks(monkeypatch, tmp_path):
     from app import main, config
     class Fake:
         running = False; device_id = None; hit_counter = 0; phase_at = None
@@ -131,6 +131,8 @@ def test_start_listens_only_for_music_looks(monkeypatch, tmp_path):
         client.put('/api/settings', json={'mode': 'crossfade', 'white_response': 'music'})
         assert client.post('/api/control/start').status_code == 200 and not fake.running
         client.put('/api/settings', json={'mode': 'beat_gentle', 'flash_trigger': 'percussion'})
+        assert client.post('/api/control/start').status_code == 400 and not fake.running
+        assert client.post('/api/audio/start',json={'device_id':4}).status_code == 200
         assert client.post('/api/control/start').status_code == 200 and fake.running and fake.device_id == 4
         assert client.post('/api/control/restore').status_code == 200 and not fake.running
 

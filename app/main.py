@@ -4,6 +4,7 @@ import json
 import os
 import httpx
 import re
+import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Request
@@ -28,6 +29,8 @@ from app.music.sync import ArtworkSync
 from app.audio.live import LiveBPM, input_devices
 from app.audio.routing import routing_status, set_music_output
 from app.hue.entertainment import STREAM_MODES
+from app.events.api import create_router, live_worker, refresh_cues
+from app.events.models import TransportUpdate
 
 STATIC = Path(__file__).parent/'static'
 engine = None
@@ -87,6 +90,11 @@ async def music_update(kind,value):
     if kind=='track':
         music_track=value;artwork=None;music_error=None
         if audio.running and hasattr(audio,'track_changed'):audio.track_changed()
+        # Identity changes always discard the previous track's active effect.
+        if engine:
+            t=TransportUpdate(track_id=str(value.get('id') or value.get('track') or 'manual'),position=float(value.get('position',0)))
+            engine.events.transport(t,time.monotonic())
+            refresh_cues(engine)
     elif kind=='artwork':artwork=value;music_error=None
     elif kind=='palette':engine.palette=value;music_error=None
     elif kind=='error':music_error='Music artwork unavailable; upload manually. '+value
@@ -97,8 +105,28 @@ async def music_update(kind,value):
 
 
 async def music_sync():
-    sync=ArtworkSync(music,config.DATA_DIR,music_update,palette_size=lambda:engine.settings.palette_size)
+    sync=ArtworkSync(music,config.DATA_DIR,music_update,palette_size=lambda:engine.settings.palette_size,on_transport=music_transport)
     await sync.run()
+
+
+async def music_transport(track):
+    if not engine or not engine.events.options.follow_music:return
+    now=time.monotonic()
+    if not track.get('available'):
+        if engine.status=='running':
+            await engine.pause();engine.events.follow_paused=True
+        return
+    # History and faders are not position telemetry. Never invent a rekordbox clock.
+    if 'position' not in track:return
+    engine.events.transport(TransportUpdate(track_id=str(track['id']),position=track['position'],
+        playing=bool(track.get('playing')),rate=float(track.get('rate',1))),now)
+    refresh_cues(engine)
+    if not track.get('playing') and engine.status=='running':
+        await engine.pause();engine.events.follow_paused=True
+    elif track.get('playing') and engine.events.follow_paused:
+        engine.events.follow_paused=False
+        await engine.start()
+    engine.wake.set()
 
 @asynccontextmanager
 async def lifespan(app):
@@ -113,9 +141,10 @@ async def lifespan(app):
         await engine.refresh()
     except Exception as exc: engine.error = str(exc)
     task = asyncio.create_task(engine.run())
+    event_task = asyncio.create_task(live_worker(engine,audio))
     music_task = asyncio.create_task(music_sync()) if config.MUSIC_ENABLED else None
     yield
-    for t in (task,music_task):
+    for t in (task,music_task,event_task):
         if t:
             t.cancel()
             with suppress(asyncio.CancelledError): await t
@@ -126,6 +155,7 @@ async def lifespan(app):
     await engine.client.close()
 
 app = FastAPI(title='HueCanvas', lifespan=lifespan)
+app.include_router(create_router(lambda:engine))
 @app.middleware('http')
 async def local_write_guard(request: Request, call_next):
     if request.method not in ('GET','HEAD','OPTIONS'):
@@ -213,7 +243,7 @@ async def settings(body:Settings):
     if hasattr(audio,'drum_isolation'): audio.drum_isolation=body.drum_isolation=='stems'
     if hasattr(audio,'set_frequency_thresholds'):
         audio.set_frequency_thresholds(body.bass_threshold_db,body.bass_fallback_db,body.mids_threshold_db)
-    if old_mode!=body.mode or old_settings.flash_trigger!=body.flash_trigger or any(getattr(old_settings,key)!=getattr(body,key) for key in ('bass_threshold_db','bass_fallback_db','mids_threshold_db','flash_sensitivity','roll_max_hz','drum_isolation')):
+    if old_mode!=body.mode or old_settings.flash_trigger!=body.flash_trigger or any(getattr(old_settings,key)!=getattr(body,key) for key in ('bass_threshold_db','bass_fallback_db','mids_threshold_db','flash_sensitivity','roll_max_hz','drum_isolation','fast_effects','fast_max_hz')):
         engine.hit_flashes.reset(getattr(audio,'hit_counter',0));engine.beat_lock.reset(getattr(audio,'hit_counter',0))
     if old_settings.palette_size!=body.palette_size:
         await resize_palette(body.palette_size)
@@ -222,6 +252,7 @@ async def settings(body:Settings):
             await engine.start()
         else:
             await engine.apply(only_if_running=True)
+    engine.wake.set()
     return {'ok':True}
 @app.put('/api/lights/{light_id}')
 async def light_settings(light_id:str, body:LightSettings):
@@ -241,33 +272,36 @@ async def identify(light_id:str):
     async with engine.lock: await engine.client.update(light_id,{'identify':{'action':'identify'}})
     return {'ok':True}
 def needs_audio(settings):
-    # Ambient looks never open capture by themselves; their white lamps follow
-    # music only when listening is already on.
-    return settings.mode in STREAM_MODES or settings.mode=='music_brightness'
+    if settings.mode=='music_brightness':return settings.bpm_source=='audio'
+    return settings.mode in STREAM_MODES and (settings.bpm_source=='audio' or settings.flash_trigger!='bpm')
 
 async def choose_input(device_id=None):
-    """The requested input, else the last one used, else a BlackHole loopback."""
+    """Resolve an input only for an explicit Listen request."""
     if device_id is not None: return device_id
-    if getattr(audio,'device_id',None) is not None: return audio.device_id
     devices=await run_in_threadpool(input_devices)
-    loopback=next((d for d in devices if d['loopback']),None)
+    if getattr(audio,'device_name',None):
+        matches=[d for d in devices if d['name']==audio.device_name and d.get('hostapi')==audio.device_hostapi]
+        if len(matches)==1:return matches[0]['id']
+        raise ValueError('The previous audio input is unavailable or ambiguous. Choose an input in Audio setup and press Listen.')
+    loopback=next((d for d in devices if d.get('loopback')),None)
     if loopback is None:
-        raise ValueError('No BlackHole input found. Open Audio setup to choose an input and route Mac sound through it.')
+        raise ValueError('Choose an audio input in Audio setup, then press Listen. Use a DJ master feed or a USB line input.')
     return loopback['id']
 
-async def listen(device_id=None):
+async def listen(device_id=None, channels=None):
     if hasattr(audio,'set_frequency_thresholds'):
         audio.set_frequency_thresholds(engine.settings.bass_threshold_db,engine.settings.bass_fallback_db,engine.settings.mids_threshold_db)
     if hasattr(audio,'percussion_sensitivity'): audio.percussion_sensitivity=engine.settings.flash_sensitivity
     if hasattr(audio,'drum_isolation'): audio.drum_isolation=engine.settings.drum_isolation=='stems'
-    await audio.start(await choose_input(device_id))
+    selected=await choose_input(device_id)
+    if channels is None:await audio.start(selected)
+    else:await audio.start(selected, channels=channels)
 
 @app.post('/api/control/{action}')
 async def control(action:str):
     if action == 'start':
-        # Pressing Start on a music-reactive look starts listening too; capture
-        # still begins only on this explicit action.
-        if needs_audio(engine.settings) and not audio.running: await listen()
+        if needs_audio(engine.settings) and not audio.running:
+            raise ValueError('Choose an audio input in Audio setup and press Listen before starting music lights.')
         await engine.start()
     elif action == 'pause': await engine.pause()
     elif action == 'stop': await engine.stop()
@@ -284,20 +318,23 @@ async def audio_devices():
 async def audio_spectrum():
     return await run_in_threadpool(audio.spectrum)
 @app.get('/api/audio/routing')
-async def audio_routing():
-    return await run_in_threadpool(routing_status)
+async def audio_routing(input_name: str = 'BlackHole 2ch', mode: Literal['system','dj','input'] = 'system'):
+    return await run_in_threadpool(routing_status, input_name, mode)
 class OutputRoute(BaseModel):
     device_id: int = Field(ge=1)
+    input_name: str = 'BlackHole 2ch'
+    mode: Literal['system','dj'] = 'system'
 @app.post('/api/audio/routing')
 async def route_audio(body:OutputRoute):
-    return await run_in_threadpool(set_music_output,body.device_id)
+    return await run_in_threadpool(set_music_output,body.device_id,body.input_name,body.mode)
 class AudioInput(BaseModel):
     device_id: int | None = Field(default=None, ge=0)
+    channels: list[int] | None = Field(default=None, min_length=1, max_length=2)
 @app.post('/api/audio/start')
 async def start_audio(body:AudioInput):
     if engine.status in ('running','waiting_audio') and (engine.settings.bpm_source=='audio' or engine.uses_audio_hits() or engine.white_music_active()):
         await engine.pause()
-    await listen(body.device_id)
+    await listen(body.device_id, body.channels)
     return audio.status()
 class TempoScale(BaseModel):
     factor: Literal[0.5, 2]
