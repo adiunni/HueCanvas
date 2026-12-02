@@ -13,7 +13,7 @@ function readSettings(){
   const settings={...state.settings};
   document.querySelectorAll('[data-setting]').forEach(el=>{
     const key=el.dataset.setting;
-    settings[key]=el.type==='checkbox'?(el.checked?el.dataset.on:el.dataset.off):typeof state.settings[key]==='number'?Number(el.value):el.value;
+    settings[key]=el.type==='checkbox'?(typeof state.settings[key]==='boolean'?el.checked:(el.checked?el.dataset.on:el.dataset.off)):typeof state.settings[key]==='number'?Number(el.value):el.value;
   });
   RADIOS.forEach(name=>{const checked=document.querySelector(`input[name="${name}"]:checked`);if(checked)settings[name]=checked.value});
   return settings;
@@ -21,7 +21,7 @@ function readSettings(){
 function writeSettings(settings){
   document.querySelectorAll('[data-setting]').forEach(el=>{
     const value=settings[el.dataset.setting];
-    if(el.type==='checkbox')el.checked=value===el.dataset.on;else el.value=value;
+    if(el.type==='checkbox')el.checked=typeof value==='boolean'?value:value===el.dataset.on;else el.value=value;
   });
   RADIOS.forEach(name=>document.querySelectorAll(`input[name="${name}"]`).forEach(input=>input.checked=input.value===String(settings[name])));
   updateOutputs();
@@ -35,14 +35,14 @@ function updateVisibility(){
   // White floor and pattern only matter when the whites are actually following music.
   const whitesFollow=s.mode==='music_brightness'||(s.white_response==='music'&&(MUSIC_MODES.includes(s.mode)||listening));
   const tests={modes:v=>v.split(' ').includes(s.mode),triggers:v=>v.split(' ').includes(s.flash_trigger),
-    palette:v=>s.pulse_palette===v,white:()=>whitesFollow,tempo:v=>s.bpm_source===v};
-  document.querySelectorAll('[data-modes],[data-triggers],[data-palette],[data-white],[data-tempo]').forEach(el=>{
+    palette:v=>s.pulse_palette===v,white:()=>whitesFollow,tempo:v=>s.bpm_source===v,fast:()=>s.fast_effects};
+  document.querySelectorAll('[data-modes],[data-triggers],[data-palette],[data-white],[data-tempo],[data-fast]').forEach(el=>{
     el.hidden=!Object.entries(tests).every(([key,test])=>el.dataset[key]===undefined||test(el.dataset[key]));
   });
   $('modeHelp').textContent={static:'Album colors, set once.',crossfade:'Colors drift slowly through the album palette.',
     rotate:'Each bulb steps through the album palette.',breathe:'Album colors with a slow brightness swell.',
-    beat_gentle:'Color bulbs swell with the music. Listening starts when you press Start.',
-    beat_flash:'Color bulbs flash sharply with the music. Listening starts when you press Start.',
+    beat_gentle:'Color bulbs swell with the music. Choose your audio feed and press Listen in Setup first.',
+    beat_flash:'Color bulbs flash sharply with the music. Choose your audio feed and press Listen in Setup first.',
     music_brightness:'Every dimmable bulb follows the music using brightness only; colors stay as they are.'}[s.mode]||'';
   $('triggerHelp').textContent={bpm:'Pulses land on the detected beat. Until the tempo locks, they follow drum hits.',
     beat_drums:'A steady pulse on every beat that keeps going through missed hits and breakdowns. Kicks and snares pull it onto the real drums; rolls add faster flashes on top.',
@@ -53,6 +53,7 @@ function updateVisibility(){
     :s.white_response==='steady'?'White lamps hold a steady brightness.'
     :MUSIC_MODES.includes(s.mode)?'White lamps change slowly with the music, at most every two seconds.'
     :'White lamps follow the music while HueCanvas is listening; otherwise they stay steady.';
+  $('fastEffectHelp').textContent=s.fast_effects?`Fast effects allowed up to ${Math.min(s.fast_max_hz,s.stream_fps/4,10)} cycles/s at ${s.stream_fps} FPS. Cue bursts last at most two seconds; white lamps stay slow.`:'Stream FPS and flash rate are separate. Faster effects are off; ordinary flash and confirmed-roll defaults still apply.';
 }
 
 // ---- Tempo readout and transport.
@@ -61,7 +62,7 @@ function updateTempo(){
   const audio=state.audio||{},s=state.settings,manual=s.bpm_source==='manual';
   let value='—',text;
   if(manual){value=formatBpm(Number(s.bpm));text='Manual tempo.'}
-  else if(!audio.running)text=MUSIC_MODES.includes(s.mode)?'Listening starts when you press Start.':'Not listening.';
+  else if(!audio.running)text=MUSIC_MODES.includes(s.mode)?'Choose an audio input and press Listen in Setup.':'Not listening.';
   else if(audio.warming_up)text='Listening… the first tempo arrives in about 6 seconds.';
   else if(!audio.bpm)text=['bpm','beat_drums'].includes(s.flash_trigger)?'Finding the beat… pulses follow drum hits meanwhile.':'Finding the beat…';
   else{value=formatBpm(audio.bpm);text=(audio.tempo_locked?'Locked':'Settling')+(audio.tempo_scale!==1?` · ${audio.tempo_scale>1?'×2':'½'} applied for this song`:'')+'. Wrong by double or half? Use ½ or ×2.'}
@@ -86,7 +87,7 @@ function updateAudioStatus(){
   $('audioStatus').textContent=!audio.running?audio.error||'Not listening. No audio is recorded to disk.'
     :audio.capture_state==='processing_error'||audio.capture_state==='stalled'?audio.error||'Audio capture stalled. Restart listening.'
     :audio.capture_state==='no_signal'?`Input is arriving but silent (${audio.input_db} dBFS). Play music and check routing above.`
-    :`Listening to ${audio.device}.`;
+    :`Listening to ${audio.device}${audio.selected_channels?.length?' · input channels '+audio.selected_channels.join(' + '):''}.`;
 }
 const STATUS={running:'Running',stopped:'Stopped',paused:'Paused',starting:'Starting',waiting_audio:'Waiting for music'};
 
@@ -124,7 +125,7 @@ async function refresh(full=false){
   state=await api('/state');
   renderDecks(state.decks);
   $('status').textContent=(state.mock?'Simulation':'Live Hue')+' · '+(STATUS[state.status]||state.status);
-  $('connectionInfo').textContent=state.error||state.playback_message||(state.streaming?'Entertainment streaming active':state.streaming_key_configured?'REST + Entertainment ready':'REST ready · add HUE_CLIENT_KEY for beat effects')+(state.music_enabled?` · ${SOURCE_NAMES[state.music_source]||'Music'} sync enabled`:'');
+  $('connectionInfo').textContent=state.error||state.playback_message||(state.streaming?`Entertainment active · ${state.settings.stream_fps} FPS target`:state.streaming_key_configured?'REST + Entertainment ready':'REST ready · add HUE_CLIENT_KEY for beat effects')+(state.music_enabled?` · ${SOURCE_NAMES[state.music_source]||'Music'} sync enabled`:'');
   if(state.error||state.playback_message)$('status').title=state.error||state.playback_message;
   $('bridge_id').style.display=state.bridge?.verify_tls?'':'none';
   if(state.bridge){if(!$('ip').value)$('ip').value=state.bridge.ip;if(!$('bridge_id').value)$('bridge_id').value=state.bridge.id}
@@ -149,9 +150,8 @@ $('palette_size').addEventListener('change',safe(async()=>{await saveSettings();
 $('upload').onchange=safe(async()=>{if(!$('upload').files[0])return;const form=new FormData();form.append('file',$('upload').files[0]);await api('/artwork?count='+$('palette_size').value,'POST',form);await refresh(true);notice('Album palette applied')});
 document.querySelectorAll('[data-action]').forEach(button=>button.onclick=safe(async()=>{
   await pendingWrites;const action=button.dataset.action;
-  if(action==='start'&&MUSIC_MODES.includes(state.settings.mode)&&!state.audio?.running)$('status').textContent='Starting · listening to BlackHole…';
   try{await api('/control/'+action,'POST')}
-  catch(e){if(action==='start'&&/BlackHole|audio input/i.test(e.message))$('setupPanel').open=true;throw e}
+  catch(e){if(action==='start'&&/Listen|audio input/i.test(e.message))$('setupPanel').open=true;throw e}
   await refresh(action==='refresh'||action==='restore');
 }));
 async function scaleTempo(factor){await api('/audio/tempo','POST',{factor});await refresh()}
@@ -162,21 +162,81 @@ $('spectrumPanel').addEventListener('toggle',()=>window.dispatchEvent(new Event(
 // ---- Setup: bridge, routing, input.
 $('discover').onclick=safe(async()=>{const bridges=await api('/bridges');if(!bridges.length)return notice('No bridges found; enter the IP manually');$('ip').value=bridges[0].internalipaddress;$('bridge_id').value=bridges[0].id;notice('Bridge found; press its physical button, then Pair')});
 $('pair').onclick=safe(async()=>{await api('/pair','POST',{ip:$('ip').value,bridge_id:$('bridge_id').value});await refresh(true);notice('Paired successfully')});
-async function loadAudioDevices(){const result=await api('/audio/devices'),select=$('audioDevice');select.replaceChildren();result.devices.forEach(device=>{const option=document.createElement('option');option.value=device.id;option.textContent=device.name;select.append(option)});const loopback=result.devices.find(device=>device.loopback);if(loopback)select.value=String(loopback.id);if(!result.devices.length){const option=document.createElement('option');option.value='';option.textContent='No audio inputs available';select.append(option)}return result.devices}
-async function checkRouting(){const route=await api('/audio/routing'),select=$('audioOutput'),old=select.value;select.replaceChildren();(route.candidates||[]).forEach(device=>{const option=document.createElement('option');option.value=device.id;option.textContent=device.name;select.append(option)});if([...select.options].some(o=>o.value===old))select.value=old;select.hidden=!route.available;$('audioRoute').hidden=!route.available;$('audioRoute').disabled=!route.candidates?.length||route.routed;$('routingStatus').textContent=!route.available?route.message||'Set your music output to a loopback device to capture system audio.':route.routed?`Mac sound output: ${route.output} · includes BlackHole.`:route.message;return route}
-$('audioRoute').onclick=safe(async()=>{await api('/audio/routing','POST',{device_id:Number($('audioOutput').value)});await checkRouting();notice('Mac sound now uses the Multi-Output Device.')});
+// Store device identity, not PortAudio's temporary index, across page reloads.
+let audioDevices=[],audioPreference=null,routingRevision=0,audioDevicesLoaded=false;
+try{audioPreference=JSON.parse(localStorage.getItem('huecanvas.audio')||'null')}catch{}
+if(['dj','input','system'].includes(audioPreference?.feed))$('audioFeed').value=audioPreference.feed;
+function selectedAudioDevice(){return audioDevices.find(device=>String(device.id)===$('audioDevice').value)}
+function audioIdentity(device){return device?{name:device.name,hostapi:device.hostapi??null}:null}
+function sameAudioDevice(a,b){return a&&b&&a.name===b.name&&(a.hostapi??null)===(b.hostapi??null)}
+function rememberAudioInput(){
+  audioPreference={feed:$('audioFeed').value,device:audioIdentity(selectedAudioDevice()),channels:$('audioChannels').value};
+  try{localStorage.setItem('huecanvas.audio',JSON.stringify(audioPreference))}catch{}
+}
+function renderAudioChannels(preferred=''){
+  const device=selectedAudioDevice(),select=$('audioChannels');select.replaceChildren();
+  const add=(value,label)=>{const option=document.createElement('option');option.value=value;option.textContent=label;select.append(option)};
+  for(let channel=1;channel<(device?.channels||0);channel++)add(`${channel},${channel+1}`,`Channels ${channel} + ${channel+1}`);
+  for(let channel=1;channel<=(device?.channels||0);channel++)add(String(channel),`Channel ${channel} · mono`);
+  if([...select.options].some(option=>option.value===preferred))select.value=preferred;
+  select.disabled=!device;
+  $('audioInputHint').textContent=device?`${device.channels} input channel${device.channels===1?'':'s'} · ${device.sample_rate} Hz. Choose the master/record feed, not headphone cue. Changes take effect when you press Listen.`
+    :'Select an input. If the console has no master return, use the rekordbox master copy or a USB line input. Output-only devices cannot be captured here.';
+}
+async function loadAudioDevices(){
+  const previous=audioIdentity(selectedAudioDevice())||audioPreference?.device;
+  const channels=$('audioChannels').value||audioPreference?.channels||'';
+  const result=await api('/audio/devices'),select=$('audioDevice');audioDevices=result.devices;select.replaceChildren();
+  const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=audioDevices.length?'Choose audio input':'No audio inputs available';select.append(placeholder);
+  audioDevices.forEach(device=>{const option=document.createElement('option');option.value=String(device.id);option.textContent=`${device.name} · ${device.channels} in`;select.append(option)});
+  const active=state?.audio?.device?{name:state.audio.device,hostapi:state.audio.device_hostapi}:null;
+  const wanted=previous||(!audioDevicesLoaded?active:null);
+  const matches=wanted?audioDevices.filter(device=>sameAudioDevice(device,wanted)):[];
+  const chosen=wanted?(matches.length===1?matches[0]:null):$('audioFeed').value!=='input'?audioDevices.find(device=>device.loopback):null;
+  select.value=chosen?String(chosen.id):'';
+  renderAudioChannels(channels||(!audioDevicesLoaded?state?.audio?.selected_channels?.join(','):'')||'');
+  audioDevicesLoaded=true;return audioDevices;
+}
+function audioRouteRequest(){
+  const device=selectedAudioDevice();
+  return {input_name:device?.name||'BlackHole 2ch',mode:device&&!device.loopback?'input':$('audioFeed').value};
+}
+async function checkRouting(){
+  const revision=++routingRevision,request=audioRouteRequest();
+  const route=await api('/audio/routing?'+new URLSearchParams(request));if(revision!==routingRevision)return route;
+  const select=$('audioOutput'),old=select.value;select.replaceChildren();
+  (route.candidates||[]).forEach(device=>{const option=document.createElement('option');option.value=String(device.id);option.textContent=device.name;select.append(option)});
+  if([...select.options].some(option=>option.value===old))select.value=old;
+  select.hidden=!route.available;$('audioRoute').hidden=!route.available;
+  $('audioRoute').disabled=!route.candidates?.length||route.routed||route.output_ready;
+  $('audioRoute').textContent=request.mode==='dj'?'Use BlackHole for the DJ copy':'Use Multi-Output for Mac sound';
+  select.setAttribute('aria-label',request.mode==='dj'?'DJ copy output':'Mac Multi-Output Device');
+  $('routingStatus').textContent=route.message||(route.routed?`Mac sound output: ${route.output} · includes ${request.input_name}.`:'Check the selected input and your player’s master output.');
+  return route;
+}
+$('audioFeed').onchange=safe(async()=>{
+  const device=selectedAudioDevice(),direct=$('audioFeed').value==='input';
+  if(!device||Boolean(device.loopback)===direct){
+    $('audioDevice').value=direct?'':String(audioDevices.find(input=>input.loopback)?.id??'');renderAudioChannels();
+  }
+  rememberAudioInput();await checkRouting();
+});
+$('audioDevice').onchange=safe(async()=>{if(selectedAudioDevice()&&!selectedAudioDevice().loopback)$('audioFeed').value='input';renderAudioChannels();rememberAudioInput();await checkRouting()});
+$('audioChannels').onchange=rememberAudioInput;
+$('audioRoute').onclick=safe(async()=>{const request=audioRouteRequest();if(request.mode==='input')return;await api('/audio/routing','POST',{device_id:Number($('audioOutput').value),...request});await checkRouting();notice(request.mode==='dj'?'Mac sound now uses BlackHole. Enable PC MASTER OUT in rekordbox, then press Listen.':'Mac sound now uses the Multi-Output Device.')});
 $('audioRoutingRefresh').onclick=safe(checkRouting);
 $('audioDevices').onclick=safe(async()=>{await loadAudioDevices();await checkRouting()});
-$('audioListen').onclick=safe(async()=>{if(audioStarting)return;audioStarting=true;$('audioListen').disabled=true;try{const id=$('audioDevice').value;await api('/audio/start','POST',{device_id:id===''?null:Number(id)});await refresh();await checkRouting();notice('Listening. No audio is recorded.')}finally{audioStarting=false;updateAudioStatus()}});
+$('audioListen').onclick=safe(async()=>{if(audioStarting)return;const device=selectedAudioDevice();if(!device){$('setupPanel').open=true;throw Error('Choose an audio input in Setup before listening.')}audioStarting=true;$('audioListen').disabled=true;try{await api('/audio/start','POST',{device_id:device.id,channels:$('audioChannels').value.split(',').map(Number)});rememberAudioInput();await refresh();await checkRouting();notice('Listening. Check the meter, then press Start for lights. No audio is recorded.')}finally{audioStarting=false;updateAudioStatus()}});
 $('audioStop').onclick=safe(async()=>{await api('/audio/stop','POST');await refresh()});
 $('music').onclick=safe(async()=>{const track=await api('/music');notice(track.available?`${track.artist} — ${track.track} · ${track.album}`:track.reason)});
 
 // Open Setup once on load when something needs attention.
 async function initialSetupCheck(){
-  const [devices,route]=await Promise.all([loadAudioDevices().catch(()=>[]),checkRouting().catch(()=>null)]);
+  await loadAudioDevices().catch(()=>[]);
+  const route=await checkRouting().catch(()=>null);
   const problems=[];
-  if(!devices.some(device=>device.loopback))problems.push('no BlackHole input');
-  if(route&&route.available&&!route.routed)problems.push('Mac sound is not routed through BlackHole');
+  if(!selectedAudioDevice())problems.push('choose an audio input');
+  if(audioRouteRequest().mode==='system'&&route&&route.available&&!route.routed)problems.push('check Mac audio routing');
   if(state&&!state.mock&&!state.lights.length)problems.push('no bridge paired');
   $('setupSummary').textContent=problems.length?'Needs attention: '+problems.join(', '):'Audio input, bridge and music source';
   if(problems.length&&!setupOpened){$('setupPanel').open=true;setupOpened=true}

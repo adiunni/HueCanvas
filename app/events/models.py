@@ -45,6 +45,8 @@ class Envelope(Model):
     decay: float = Field(default=5, ge=1, le=120)
     intensity: float = Field(default=.65, ge=0, le=1)
     pre_dim: float = Field(default=0, ge=0, le=4)
+    flash_hz: float = Field(default=0, ge=0, le=10)
+    flash_seconds: float = Field(default=.6, ge=.1, le=2)
 
 
 class Cue(Model):

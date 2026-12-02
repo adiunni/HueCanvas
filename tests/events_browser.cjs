@@ -44,9 +44,11 @@ vm.runInContext(fs.readFileSync('app/static/events.js','utf8'),context);
   await element('eventList').children[0].children[1].onclick(); // Edit candidate
   assert.equal(element('cuePosition').value,25);
   element('cuePosition').value='25.125';element('cueEnabled').checked=false;
+  element('cueFlashHz').value='8';element('cueFlashSeconds').value='0.6';
   await element('cueSave').onclick();
   const saved=requests.find(r=>r.path==='/events/cue').body;
   assert.equal(saved.id,'candidate');assert.equal(saved.position,25.125);assert.equal(saved.enabled,false);
+  assert.equal(saved.envelope.flash_hz,8);assert.equal(saved.envelope.flash_seconds,.6);
   await element('eventList').children[0].children[2].onclick(); // Accept edited candidate
   assert.equal(data.events[0].review,'accepted');assert.equal(data.events[0].enabled,true);
   element('eventPosition').value='24';element('eventRate').value='1.5';

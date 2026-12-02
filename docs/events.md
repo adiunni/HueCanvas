@@ -126,14 +126,18 @@ optional known-cue pre-dimming. DROP_RELEASE adds shallow rhythmic brightness
 and palette motion. BUILD_RAMP rises gradually. FINAL_RESOLUTION and OUTRO_FADE
 settle into the configured resting brightness with the current album palette;
 add a manual FINAL_RESOLUTION cue after a final impact when that is desired.
-Reduced motion removes rhythmic motion and lengthens attacks. No new preset
-strobes. Existing Pulse/Flash modes remain separately selected dashboard looks.
+Reduced motion removes rhythmic motion and lengthens attacks. Cue flashing is
+off by default and requires a per-cue flash rate plus the global faster-effects
+opt-in described below. Existing Pulse/Flash modes remain separately selected
+dashboard looks.
 
 Effects use monotonic time anchors, not cumulative timer steps. Pause freezes an
 active envelope; resume shifts its anchor. A seek or track change cancels it;
 backward seeks/loops explicitly rearm cues for another pass. Suspended-process
-backlogs over a second are skipped. Color event output is capped at 20 fps through
-the existing Entertainment implementation. White lamps keep their separate
+backlogs over a second are skipped. Color output defaults to 20 fps, with optional
+25/50 fps sender targets through the existing Entertainment implementation.
+Monotonic frame deadlines skip missed slots without replaying a catch-up burst.
+White lamps keep their separate
 worker and use at least a one-second attack, two-second hold and four-second
 decay. REST writes remain at most once per bulb every two seconds with at least
 one-second transitions; a REST effect is a slow interpretation of the envelope.
@@ -166,6 +170,47 @@ white response. There is no automatic physical latency measurement. Streaming
 cadence, network latency, browser telemetry, Music scripting and slow REST lamps
 all limit synchronization accuracy. Screen previews illustrate envelopes, not
 measured light output or colorimetry.
+
+## Higher frame rates and short cue flashes
+
+In **Color lights → Entertainment stream rate**, choose **20, 25 or 50 FPS**.
+This setting applies to both the existing Pulse/Flash modes and event effects
+using Entertainment. It never speeds up REST output or the white workers.
+20 remains the default; 50 sends a frame every 20 ms when the sender keeps up.
+The software target is not a measured visible refresh rate of your specific
+bulbs. Network, Bridge and Zigbee delivery can limit visible changes.
+
+Frame rate and pulse rate are independent. **Allow faster music pulses and cue
+flashes** is off by default. Enable it and choose **Fast effect limit** (3–10
+cycles/s) to permit more frequent clock pulses, confirmed attacks and cue flashes.
+The effective limit is `min(selected limit, stream FPS / 4, 10)`: new fast effects
+reserve two transmitted frames for each high and low half-cycle. At 20 FPS this
+allows at most 5 cycles/s; at 50 FPS it allows up to 10. Confirmed rolls also
+respect the separate roll slider. With the faster-effects opt-in off, the existing
+3/s ordinary flash and up-to-8/s confirmed-roll behavior is retained.
+
+For a drop/impact burst, select **CINEMATIC_IMPACT** or **DROP_RELEASE**, enter a
+nonzero **Drop / impact flash rate**, and set **Flash burst** (0.1–2 seconds).
+Set Event Detection output to Entertainment and turn Reduced motion off. Both
+the per-cue rate and global opt-in are required. The low frames use **Color lights
+→ Low point between pulses**; brightness stays below the existing ceilings and
+the album palette is preserved. White bulbs continue the slower envelope without
+flashing. After the burst, the normal hold/decay continues. REST and reduced
+motion suppress the burst, including its on-screen preview.
+
+Try a manual demo cue in mock mode with 50 FPS, a fast limit of 8/s, a cue flash
+rate of 8/s and a 0.6-second burst. Preview, Start, then Audition lights. Use
+Restore afterward. Increasing sender FPS alone leaves the default pulse limits
+unchanged. Hardware validation should compare visible high/low intervals and
+synchronization at 20, 25 and 50, rather than assuming every packet is rendered.
+
+The [Music Assistant Entertainment client documentation](https://github.com/music-assistant/hue-entertainment/blob/main/README.md)
+describes sending at approximately 50 Hz; this is evidence for a sender option,
+not certification of your bulb's visible refresh rate. Hue's
+[official guidance](https://developers.meethue.com/new-hue-api/) requires the
+dedicated streaming path for continuous fast updates. The protected Hue
+Entertainment reference was unavailable without developer access during this
+change. No physical higher-rate DTLS/strobe validation was performed.
 
 ## Exact reference recording workflow
 

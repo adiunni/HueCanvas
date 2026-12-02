@@ -27,13 +27,13 @@
     el('cuePosition').value=cue?.position??5;
     el('cueEffect').value=cue?.effect||'CINEMATIC_IMPACT';
     el('cueEnabled').checked=cue?.enabled??true;
-    for(const [name,id,defaultValue] of [['attack','cueAttack',.25],['hold','cueHold',.6],['decay','cueDecay',5],['intensity','cueIntensity',.65],['pre_dim','cuePreDim',0]])el(id).value=cue?.envelope?.[name]??defaultValue;
+    for(const [name,id,defaultValue] of [['attack','cueAttack',.25],['hold','cueHold',.6],['decay','cueDecay',5],['intensity','cueIntensity',.65],['pre_dim','cuePreDim',0],['flash_hz','cueFlashHz',0],['flash_seconds','cueFlashSeconds',.6]])el(id).value=cue?.envelope?.[name]??defaultValue;
     el('cueEditing').textContent=cue?`Editing ${cue.source} cue · ${cue.review}${cue.user_edited?' · timing/override protected':''}`:'New manual final-impact cue.';
   }
   function cueFromForm() {
     const cue={...(selected||{}),track_id:track(),type:el('cueType').value,position:Number(el('cuePosition').value),
       effect:el('cueEffect').value,enabled:el('cueEnabled').checked,
-      envelope:{attack:Number(el('cueAttack').value),hold:Number(el('cueHold').value),decay:Number(el('cueDecay').value),intensity:Number(el('cueIntensity').value),pre_dim:Number(el('cuePreDim').value)}};
+      envelope:{attack:Number(el('cueAttack').value),hold:Number(el('cueHold').value),decay:Number(el('cueDecay').value),intensity:Number(el('cueIntensity').value),pre_dim:Number(el('cuePreDim').value),flash_hz:Number(el('cueFlashHz').value),flash_seconds:Number(el('cueFlashSeconds').value)}};
     if(!selected)Object.assign(cue,{source:'manual',review:'accepted'});
     return cue;
   }
@@ -65,7 +65,7 @@
     const t=data.transport,analysis=data.analysis;
     el('eventStatus').textContent=`${t.playing?'Running':'Paused'} cue clock · ${t.track_id} · ${t.position.toFixed(2)} s · ×${t.rate}`+
       (analysis?` · WAV ${analysis.duration.toFixed(1)} s · ${data.events.length} cues`:' · No analysis cached')+
-      ` · live worker ${data.processing_ms.toFixed(1)} ms`+(data.error?' · '+data.error:'');
+      ` · live worker ${data.processing_ms.toFixed(1)} ms`+(data.stream_fps?` · ${data.stream_fps} FPS target · cue flash limit ${data.fast_rate} Hz`:'')+(data.error?' · '+data.error:'');
   }
   async function clockUpdate(playing,seek=false,position=null,rate=null) {
     const loopStart=el('eventLoopStart').value,loopEnd=el('eventLoopEnd').value;
@@ -125,7 +125,7 @@
     const preview=await api('/events/preview','POST',cueFromForm()),root=el('eventPreview');root.replaceChildren();cancelAnimationFrame(previewFrame);
     const lights=preview.palette.slice(0,2).concat(['#ffe1a8','#ffe1a8']).map(color=>{const orb=document.createElement('span');orb.style.background=color;root.append(orb);return orb;});
     const start=performance.now();
-    function draw(now){const seconds=(now-start)/1000,index=Math.min(100,Math.floor(seconds/preview.duration*100));lights.forEach((orb,i)=>orb.style.opacity=i<2?preview.samples[index].level:preview.samples[index].white_level);if(seconds<preview.duration)previewFrame=requestAnimationFrame(draw);}
+    function draw(now){const seconds=(now-start)/1000,index=Math.min(preview.samples.length-1,Math.floor(seconds/preview.duration*(preview.samples.length-1)));lights.forEach((orb,i)=>orb.style.opacity=i<2?preview.samples[index].level:preview.samples[index].white_level);if(seconds<preview.duration)previewFrame=requestAnimationFrame(draw);}
     previewFrame=requestAnimationFrame(draw);
   });
   el('eventsPanel').addEventListener('toggle',safe(async()=>{if(el('eventsPanel').open)await load(true);}));

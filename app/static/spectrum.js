@@ -97,7 +97,7 @@ function blendSpectrumColors(colors, levels) {
     // Lower volume dims the preview without changing its frequency weighting.
     swatch.style.opacity = latest?.ready && !latest.silent ? Math.min(1, Math.max(.2, Math.sqrt(latest.rms / .1))) : 1;
     const messages = {
-      idle: 'Press Listen to BlackHole, or Start on a music look, to see the live spectrum.',
+      idle: 'Choose an audio input in Setup, then press Listen to see the live spectrum.',
       waiting_input: 'Listening; waiting for audio frames from the selected input…',
       warming_up: 'Collecting the first short audio window…',
       stalled: 'Audio frames stopped arriving. Restart listening and check routing below.',

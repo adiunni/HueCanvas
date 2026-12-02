@@ -143,8 +143,8 @@ def test_route_api_only_changes_output_on_explicit_post(monkeypatch,tmp_path):
     calls=[]
     monkeypatch.setattr(config,'MOCK_MODE',True);monkeypatch.setattr(config,'MUSIC_ENABLED',False)
     monkeypatch.setattr(config,'DATA_DIR',tmp_path)
-    monkeypatch.setattr(main,'routing_status',lambda:{'routed':False,'candidates':[{'id':4,'name':'Multi-Output Device'}]})
-    monkeypatch.setattr(main,'set_music_output',lambda id:calls.append(id) or {'routed':True})
+    monkeypatch.setattr(main,'routing_status',lambda *args:{'routed':False,'candidates':[{'id':4,'name':'Multi-Output Device'}]})
+    monkeypatch.setattr(main,'set_music_output',lambda id,*args:calls.append(id) or {'routed':True})
     with TestClient(main.app) as client:
         assert not client.get('/api/audio/routing').json()['routed']
         assert calls==[]

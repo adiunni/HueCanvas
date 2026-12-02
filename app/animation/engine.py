@@ -11,6 +11,7 @@ from app.animation.modes import frame
 from app.animation.beats import BeatLock, clock_gentle_factors, clock_flash_factors, HitFlashes, palette_color
 from app.animation.music_brightness import grouped_beat_factor, grouped_beat_factors, energy_factor
 from app.events.runtime import EventRuntime
+from app.animation.cadence import FrameCadence
 
 class Engine:
     def __init__(self, client):
@@ -26,14 +27,20 @@ class Engine:
         self.silence_since=None;self.sound_since=None;self.audio_checked_at=-float('inf')
         self.waiting_restored=True;self.playback_message=None
         self.drop_cursor=0;self.palette_shift=0;self.drop_until=0
-        self.events=EventRuntime();self.event_rest={};self.event_frame_at=-float('inf')
+        self.events=EventRuntime();self.event_rest={};self.cadence=FrameCadence()
+
+    def fast_rate(self):
+        # Four transmitted frames per high/low cycle; never claim that packet
+        # cadence measures the physical bulb's refresh rate.
+        return min(self.settings.fast_max_hz,self.settings.stream_fps/4,10) if self.settings.fast_effects else 0
 
     def streaming_requested(self):
         return self.settings.mode in STREAM_MODES or (self.events.options.enabled and self.events.options.output=='entertainment' and self.settings.mode!='music_brightness')
 
     def event_target(self, color, brightness, light, now):
         if not self.events.options.enabled:return color,brightness
-        target=self.events.sample(now,slow=not light.color or self.stream is None,bpm=self.beat_clock()[0])
+        target=self.events.sample(now,slow=not light.color or self.stream is None,bpm=self.beat_clock()[0],
+            flash_limit=self.fast_rate() if self.events.options.output=='entertainment' else 0,flash_low=self.settings.flash_low/100)
         ceiling=self.settings.brightness if light.color else self.settings.white_fill
         if target is None:return color,(ceiling if self.events.options.reduced_motion else brightness)*.65
         if target['motion'] and light.color:
@@ -207,7 +214,7 @@ class Engine:
         async with self.lock:
             if only_if_running and self.status!='running': return
             now=time.monotonic();self.events.tick(now)
-            if self.events.options.enabled and self.stream and now-self.event_frame_at<.05-1e-9:return
+            if self.stream and not self.cadence.ready(now,self.settings.stream_fps):return
             if self.settings.mode=='music_brightness':
                 await self.rest_music(self.lights)
                 return
@@ -220,6 +227,7 @@ class Engine:
                     return
                 bpm,phase_at=self.beat_clock()
                 now=time.monotonic(); low=self.settings.flash_low/100
+                fast_rate=self.fast_rate() or None
                 self.collect_drops(now)
                 offset_seconds=self.settings.timing_offset_ms/1000
                 trigger=self.pulse_trigger();listening=bool(self.audio and self.audio.running)
@@ -234,17 +242,17 @@ class Engine:
                     if self.audio and self.audio.running:
                         factors=self.hit_flashes.factors(self.audio.recent_hits(self.hit_flashes.cursor),now,len(colors),
                             trigger,self.settings.flash_pattern,self.settings.flash_sensitivity,self.settings.beat_every,low,
-                            mode=self.settings.mode,offset=offset_seconds,period=60/(bpm or 120),accent=now<self.drop_until,roll_max_hz=self.settings.roll_max_hz)
+                            mode=self.settings.mode,offset=offset_seconds,period=60/(bpm or 120),accent=now<self.drop_until,roll_max_hz=self.settings.roll_max_hz,fast_max_hz=fast_rate)
                 elif bpm and phase_at is not None:
                     if self.settings.mode=='beat_flash':
-                        factors=clock_flash_factors(bpm,now,phase_at,len(colors),self.settings.flash_pattern,self.settings.beat_every,low,accent=now<self.drop_until)
+                        factors=clock_flash_factors(bpm,now,phase_at,len(colors),self.settings.flash_pattern,self.settings.beat_every,low,accent=now<self.drop_until,max_hz=fast_rate or 3)
                     else:
-                        factors=clock_gentle_factors(bpm,now,phase_at,len(colors),self.settings.flash_pattern,self.settings.beat_every,low)
+                        factors=clock_gentle_factors(bpm,now,phase_at,len(colors),self.settings.flash_pattern,self.settings.beat_every,low,max_hz=fast_rate or 4)
                     if trigger=='beat_drums' and listening:
                         # Snare rolls add their faster hits on top of the steady beat.
                         rolls=self.hit_flashes.factors(self.audio.recent_hits(self.hit_flashes.cursor),now,len(colors),
                             'rolls',self.settings.flash_pattern,self.settings.flash_sensitivity,1,low,
-                            mode=self.settings.mode,offset=offset_seconds,period=60/bpm,accent=now<self.drop_until,roll_max_hz=self.settings.roll_max_hz)
+                            mode=self.settings.mode,offset=offset_seconds,period=60/bpm,accent=now<self.drop_until,roll_max_hz=self.settings.roll_max_hz,fast_max_hz=fast_rate)
                         factors=[max(a,b) for a,b in zip(factors,rolls)]
                 if self.settings.mode=='beat_gentle' and now<self.drop_until:
                     factors=[low+(1-low)*math.sqrt(max(0,(factor-low)/(1-low))) for factor in factors]
@@ -263,7 +271,7 @@ class Engine:
                     values[light.id]=(*xy,brightness/100)
                     light.on=True;light.xy=xy;light.brightness=brightness;light.preview_color=color
                 await self.stream.send(values)
-                self.event_frame_at=time.monotonic()
+                self.cadence.sent(now,time.monotonic(),self.settings.stream_fps)
                 return
             if self.status=='starting' and self.white_music_active():
                 await self.rest_music([light for light in self.lights if not light.color],force=True)
@@ -292,7 +300,7 @@ class Engine:
                 if 'color' in payload: light.xy=list(payload['color']['xy'].values())
             if values:
                 await self.stream.send(values)
-                self.event_frame_at=time.monotonic()
+                self.cadence.sent(now,time.monotonic(),self.settings.stream_fps)
 
     async def _stop_stream(self):
         if self.white_task:
@@ -327,7 +335,7 @@ class Engine:
             if enabled and self.settings.mode=='music_brightness' and not any(light.enabled and light.dimming for light in self.lights):
                 raise ValueError('Enable at least one dimmable bulb for music brightness.')
             if colors and self.uses_audio_hits() and not (self.audio and self.audio.running):
-                raise ValueError('Start listening to BlackHole before using audio-triggered pulses or flashes. A BPM estimate is not required.')
+                raise ValueError('Choose your audio input and press Listen before using audio-triggered pulses or flashes. A BPM estimate is not required.')
             silent=self.follows_audio() and (self.audio.music_energy() or 0)<.00005
             if colors and not silent and self.settings.mode in STREAM_MODES and self.pulse_trigger()=='bpm' and self.beat_clock()[0] is None:
                 raise ValueError('Listening is not running, so there is no tempo yet. Choose a manual tempo or check Audio setup.')
@@ -346,6 +354,7 @@ class Engine:
                 stream=self.stream_factory(self.client)
                 await stream.start(self.lights)
                 self.stream=stream
+                self.cadence.reset()
             self.hit_flashes.reset(getattr(self.audio,'hit_counter',0));self.beat_lock.reset(getattr(self.audio,'hit_counter',0))
             self.drop_cursor=getattr(self.audio,'drop_counter',0);self.palette_shift=0;self.drop_until=0
             if self.events.options.enabled:
@@ -411,7 +420,7 @@ class Engine:
     async def run(self):
         failures=0
         while True:
-            interval=.05 if self.status=='running' and (self.streaming_requested() or self.events.options.enabled) else .25 if self.follows_audio() or (self.status=='running' and self.settings.mode=='music_brightness') else 2
+            interval=self.cadence.delay(time.monotonic(),self.settings.stream_fps) if self.status=='running' and self.stream else .05 if self.status=='running' and self.events.options.enabled else .25 if self.follows_audio() or (self.status=='running' and self.settings.mode=='music_brightness') else 2
             try:
                 await asyncio.wait_for(self.wake.wait(),timeout=min(30,interval*2**failures))
             except asyncio.TimeoutError:

@@ -31,7 +31,8 @@ def create_router(get_engine):
         # Feature arrays remain in the track cache, not every dashboard poll.
         analysis = saved['analysis']
         summary = {k: v for k, v in analysis.items() if k not in ('features', 'normalized', 'onset_indices', 'beat_candidates', 'downbeat_candidates')} if analysis else None
-        return {**engine.events.status(), 'track_id': track_id, 'events': saved['events'], 'analysis': summary}
+        return {**engine.events.status(), 'track_id': track_id, 'events': saved['events'], 'analysis': summary,
+                'stream_fps':engine.settings.stream_fps,'fast_rate':engine.fast_rate()}
 
     @router.put('/options')
     async def options(body: EventOptions):
@@ -96,12 +97,15 @@ def create_router(get_engine):
         engine = get_engine()
         pre=body.envelope.pre_dim
         duration = pre + max(1,body.envelope.attack) + max(2, body.envelope.hold) + max(4, body.envelope.decay)
+        fast_preview=body.envelope.flash_hz>0 and engine.fast_rate()>0
+        count=max(100,int(duration*engine.settings.stream_fps)) if fast_preview else 100
         return {'palette': engine.palette, 'duration': duration, 'samples': [
-            {'at': i * duration / 100-pre, **envelope(body, i * duration / 100-pre,
+            {'at': i * duration / count-pre, **envelope(body, i * duration / count-pre,
+                                               slow=engine.events.options.output!='entertainment' or engine.settings.mode=='music_brightness',
                                                reduced=engine.events.options.reduced_motion,
-                                               ambient=engine.events.options.ambient_level),
-             'white_level':envelope(body,i*duration/100-pre,slow=True,reduced=engine.events.options.reduced_motion,
-                                    ambient=engine.events.options.ambient_level)['level']} for i in range(101)]}
+                                               ambient=engine.events.options.ambient_level,flash_limit=engine.fast_rate(),flash_low=engine.settings.flash_low/100),
+             'white_level':envelope(body,i*duration/count-pre,slow=True,reduced=engine.events.options.reduced_motion,
+                                    ambient=engine.events.options.ambient_level)['level']} for i in range(count+1)]}
 
     @router.post('/audition')
     async def audition(body: Cue):

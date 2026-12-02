@@ -22,7 +22,8 @@ def input_devices():
     try:
         if sd is None: raise ValueError('sounddevice is unavailable')
         return [{'id': i, 'name': d['name'], 'channels': d['max_input_channels'],
-                 'sample_rate': int(d['default_samplerate']), 'loopback': 'blackhole' in d['name'].lower()}
+                 'sample_rate': int(d['default_samplerate']), 'hostapi': d['hostapi'],
+                 'loopback': 'blackhole' in d['name'].lower()}
                 for i, d in enumerate(sd.query_devices()) if d['max_input_channels'] > 0]
     except Exception as exc:
         raise ValueError('Audio input unavailable. Install the project dependencies and check audio device access.') from exc
@@ -47,6 +48,7 @@ class LiveBPM:
         self.lifecycle_lock = asyncio.Lock()
         self.hit_detector = None; self.hits = deque(maxlen=256); self.hit_counter = 0
         self.received_frames=0;self.channel_levels=[];self.analysis_channel=0
+        self.selected_channels=[];self.device_hostapi=None;self.loopback=False
         self.callback_error=None;self.started_at=0;self.last_analysis=-float('inf')
         self.percussion_sensitivity=50;self.drum_isolation=True
         self.frequency=None;self.frequency_settings=(-15,-70,-20)
@@ -69,6 +71,7 @@ class LiveBPM:
         return {'running': self.running, 'device': self.device_name, 'bpm': self.current_bpm(),
                 'tempo_locked': bool(self.tempo.locked and self.current_bpm()), 'tempo_scale': self.tempo_scale,
                 'device_id': self.device_id,
+                'device_hostapi': self.device_hostapi, 'selected_channels': list(self.selected_channels),
                 'confidence': self.confidence, 'rms': self.rms, 'error': self.error,
                 'warming_up': self.running and not self.error and self.frames < self.sample_rate * 6,
                 'bass_level': self.hit_detector.levels['bass'] if self.hit_detector else 0,
@@ -171,18 +174,24 @@ class LiveBPM:
             raise ValueError(f'Tempo correction would leave the {MIN_TEMPO}–{MAX_TEMPO} BPM range')
         self.tempo_scale = 1 if abs(scale-1) < 1e-9 else scale
 
-    async def start(self, device_id):
+    async def start(self, device_id, channels=None):
         async with self.lifecycle_lock:
-            await self._start(device_id)
+            await self._start(device_id, channels)
 
-    async def _start(self, device_id):
+    async def _start(self, device_id, channels=None):
         devices = await asyncio.to_thread(input_devices)
         device = next((d for d in devices if d['id'] == device_id), None)
         if not device:
             raise ValueError('Choose an available audio input device')
+        selected = list(channels) if channels is not None else list(range(1, min(2, device['channels']) + 1))
+        if not 1 <= len(selected) <= 2 or len(set(selected)) != len(selected) or any(
+                type(channel) is not int or not 1 <= channel <= device['channels'] for channel in selected):
+            raise ValueError('Choose one or two available input channels for the master mix')
         await self._stop()
         self.generation+=1
         self.sample_rate = device['sample_rate']; self.device_name = device['name']
+        self.device_hostapi=device.get('hostapi');self.selected_channels=selected
+        self.loopback=device.get('loopback', 'blackhole' in self.device_name.lower())
         self.buffer.clear(); self.frames = 0; self.bpm = None; self.phase_at = None
         self.error = None; self.pending_tempo = None; self.tempo.reset(); self.tempo_scale = 1; self.device_id = device_id
         self.received_frames=0;self.channel_levels=[];self.analysis_channel=0
@@ -228,14 +237,17 @@ class LiveBPM:
                 # stream that appears active but never provides another frame.
                 self.callback_error='Audio processing failed: '+str(exc)+'. Restart listening.'
                 self.error=self.callback_error
-        channels=min(2, device['channels'])
+        # PortAudio delivers channels 1..N. Analyze only the chosen master pair,
+        # so a louder headphone/cue channel cannot drive the lights.
+        capture_channels=max(selected)
+        channel_indices=np.array(selected)-1
         def raw_capture(data, frames, timing, status):
             # RawInputStream plus reshape avoids sounddevice's ndarray wrapper,
             # which assigns .shape (deprecated since NumPy 2.5).
-            capture(np.frombuffer(data, dtype=np.float32).reshape(-1, channels), frames, timing, status)
+            capture(np.frombuffer(data, dtype=np.float32).reshape(-1, capture_channels)[:, channel_indices], frames, timing, status)
         def open_stream():
             stream = sd.RawInputStream(device=device_id, samplerate=self.sample_rate,
-                                       channels=channels, dtype='float32', latency='low', blocksize=0, callback=raw_capture)
+                                       channels=capture_channels, dtype='float32', latency='low', blocksize=0, callback=raw_capture)
             try: stream.start()
             except Exception:
                 stream.close(); raise
@@ -264,7 +276,9 @@ class LiveBPM:
             rms=float(np.sqrt(np.mean(samples[-self.sample_rate:]**2)))
             if rms<.00005:
                 self.bpm=None;self.confidence=0;self.phase_at=None
-                self.error='Audio frames are arriving but contain silence. Play music and route its output to BlackHole using a Multi-Output Device.'
+                self.error='Audio frames are arriving but contain silence. '+(
+                    'Send the DJ master copy to BlackHole (rekordbox PC MASTER OUT), or check your Mac Multi-Output route.'
+                    if self.loopback else 'Check the selected master/record input channels and USB or line connection. A microphone-only input does not carry the DJ mix.')
                 continue
             if self.frames<self.sample_rate*6:
                 self.error=None

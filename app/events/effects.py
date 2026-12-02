@@ -8,7 +8,7 @@ def smooth(value):
     return value * value * (3 - 2 * value)
 
 
-def envelope(cue, age, *, slow=False, reduced=False, ambient=.3, bpm=None):
+def envelope(cue, age, *, slow=False, reduced=False, ambient=.3, bpm=None, flash_limit=0, flash_low=.2):
     e = cue.envelope
     attack = max(e.attack, 1 if slow or reduced else .05)
     hold = max(e.hold, 2 if slow else 0)
@@ -39,5 +39,11 @@ def envelope(cue, age, *, slow=False, reduced=False, ambient=.3, bpm=None):
     rise = max(attack + hold,2) if cue.effect == Preset.BUILD_RAMP else attack
     if e.pre_dim and age < rise:
         level -= .65 * .55 * strength * (1 - smooth(age/rise))
+    flashing=(flash_limit>0 and e.flash_hz>0 and not slow and not reduced and
+              cue.effect in (Preset.CINEMATIC_IMPACT,Preset.DROP_RELEASE))
+    if flashing and age<e.flash_seconds:
+        rate=min(e.flash_hz,flash_limit)
+        if (age*rate)%1>=.5:level=min(level,flash_low)
     finish = max(attack+hold,2)+decay if cue.effect == Preset.BUILD_RAMP else attack+hold+decay
+    if flashing:finish=max(finish,e.flash_seconds)
     return {'level': level, 'motion': motion, 'done': age >= finish}

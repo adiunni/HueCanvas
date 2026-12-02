@@ -169,8 +169,8 @@ def test_engine_passes_roll_rate_and_keeps_white_updates_slow(monkeypatch):
         try:
             await engine.start();count=len(engine.client.commands)
             for i in range(8):
-                now[0]=100+i*.125
-                engine.audio.events.append(dict(id=i+1,at=now[0],kind='percussion',strength=1,qualified=True,roll=True,roll_interval=.125))
+                now[0]=100.05+i*.125
+                engine.audio.events.append(dict(id=i+1,at=100+i*.125,kind='percussion',strength=1,qualified=True,roll=True,roll_interval=.125))
                 await engine.apply()
                 assert engine.lights[i%2].brightness==60
             assert engine.hit_flashes.flashes==8
@@ -186,7 +186,7 @@ def test_roll_settings_validate_and_update_capture_sensitivity(monkeypatch,tmp_p
     monkeypatch.setattr(config,'MOCK_MODE',True);monkeypatch.setattr(config,'MUSIC_ENABLED',False)
     monkeypatch.setattr(config,'DATA_DIR',tmp_path)
     with TestClient(main.app) as client:
-        for rate in [2,9]:
+        for rate in [2,11]:
             assert client.put('/api/settings',json={'roll_max_hz':rate}).status_code==422
         assert client.put('/api/settings',json={'flash_trigger':'percussion','roll_max_hz':8,'flash_sensitivity':90}).status_code==200
         assert main.audio.percussion_sensitivity==90 and not main.audio.running

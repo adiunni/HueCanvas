@@ -101,7 +101,9 @@ def test_area_selection_excludes_white_and_unselected_devices():
     lights[1].enabled=True;area['status']='active'
     with pytest.raises(ValueError,match='already active'): select_area([area],services,lights)
 
-def test_mock_beat_frames_keep_white_fill_on_rest_and_restore():
+def test_mock_beat_frames_keep_white_fill_on_rest_and_restore(monkeypatch):
+    from app.animation import engine as module
+    now=[100.];monkeypatch.setattr(module.time,'monotonic',lambda:now[0])
     async def scenario():
         client=MockClient();engine=Engine(client);await engine.refresh()
         engine.settings=Settings(mode='beat_flash',bpm=120,flash_low=20,bpm_source='manual')
@@ -111,8 +113,8 @@ def test_mock_beat_frames_keep_white_fill_on_rest_and_restore():
         initial_rest=len(client.commands)
         assert initial_rest==2
         assert all(id in ('2','3') and 'color' not in payload for id,payload in client.commands)
-        engine.started=time.monotonic()-.25
-        await engine.apply();await engine.apply()
+        now[0]=100.25;await engine.apply()
+        now[0]=100.30;await engine.apply()
         assert len(client.commands)==initial_rest
         assert client.lights[0].brightness==pytest.approx(12)
         assert len(stream.frames)==3
@@ -155,11 +157,13 @@ def test_audio_api_and_stop_terminates_beat_effect(monkeypatch,tmp_path):
     monkeypatch.setattr(main,'input_devices',lambda:devices)
     with TestClient(main.app) as client:
         assert client.put('/api/settings',json={'mode':'beat_gentle','bpm_source':'audio'}).status_code==200
-        # Start listens by itself, but only on a loopback input.
+        # Playback never opens capture, even with a loopback available.
         response=client.post('/api/control/start')
-        assert response.status_code==400 and 'BlackHole' in response.json()['detail'] and not main.audio.running
+        assert response.status_code==400 and 'Listen' in response.json()['detail'] and not main.audio.running
         devices.append({'id':1,'name':'BlackHole 2ch','loopback':True})
         assert client.get('/api/audio/devices').json()['devices'][0]['loopback']
+        assert client.post('/api/control/start').status_code==400 and not main.audio.running
+        assert client.post('/api/audio/start',json={'device_id':1}).status_code==200
         assert client.post('/api/control/start').status_code==200 and main.audio.running
         assert client.get('/api/state').json()['streaming']
         stream = main.engine.stream

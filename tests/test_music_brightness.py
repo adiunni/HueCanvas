@@ -106,7 +106,9 @@ def test_streaming_whites_have_music_or_steady_brightness_targets(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_white_rest_does_not_block_fast_color_frames():
+def test_white_rest_does_not_block_fast_color_frames(monkeypatch):
+    from app.animation import engine as module
+    now=[100.];monkeypatch.setattr(module.time,'monotonic',lambda:now[0])
     async def scenario():
         entered=asyncio.Event();release=asyncio.Event()
         class Client(MockClient):
@@ -121,6 +123,7 @@ def test_white_rest_does_not_block_fast_color_frames():
         try:
             await asyncio.wait_for(entered.wait(),.5)
             before=len(engine.stream.frames)
+            now[0]=100.05
             await asyncio.wait_for(engine.apply(),.5)
             assert len(engine.stream.frames)==before+1
         finally:

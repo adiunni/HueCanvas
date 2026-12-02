@@ -67,10 +67,24 @@ class CoreAudio:
             raise ValueError('Cannot change Mac sound output. Select the Multi-Output Device in System Settings → Sound.')
 
 
-def describe_route(devices,default_id,input_name='BlackHole 2ch'):
+DJ_ROUTE_HELP = ('Keep rekordbox Audio set to DDJ-FLX4 and the speaker wired to its MASTER output. '
+                 'Set Mac sound output to BlackHole, enable PC MASTER OUT in rekordbox, and confirm '
+                 'Master Output includes DDJ-FLX4 + BlackHole. Headphones stay on DDJ-FLX4 PHONES. '
+                 'The Mac speakers are not needed. Press Listen and check the input meter; '
+                 'macOS output settings alone cannot confirm rekordbox is sending audio.')
+
+
+def describe_route(devices,default_id,input_name='BlackHole 2ch',mode='system'):
     source=next((d for d in devices if d['name']==input_name),None)
     output=next((d for d in devices if d['id']==default_id),None)
     uid=source['uid'] if source else None
+    if mode=='dj':
+        # A silent second copy is enough: the audible master leaves the controller.
+        # This inspects macOS only, not rekordbox's app-specific audio preferences.
+        candidates=[{'id':source['id'],'name':source['name']}] if source and source.get('output') and 'blackhole' in input_name.lower() else []
+        return {'available':True,'output':output['name'] if output else None,'routed':None,
+                'output_ready':bool(uid and output and output['uid']==uid),'input':input_name,
+                'candidates':candidates,'message':DJ_ROUTE_HELP}
     routed=bool(uid and output and (output['uid']==uid or uid in output['members']))
     audible={d['uid'] for d in devices if d.get('output') and d['uid']!=uid and 'blackhole' not in d['name'].lower()}
     candidates=[{'id':d['id'],'name':d['name']} for d in devices if uid and uid in d['members'] and audible.intersection(d['members'])]
@@ -80,19 +94,22 @@ def describe_route(devices,default_id,input_name='BlackHole 2ch'):
             'message':None if routed else f'Mac output is {output["name"] if output else "unavailable"}. Select a Multi-Output Device containing {input_name} and your speakers/headphones.'}
 
 
-def routing_status(input_name='BlackHole 2ch'):
+def routing_status(input_name='BlackHole 2ch',mode='system'):
+    if mode=='input':
+        return {'available':False,'routed':None,'candidates':[],
+                'message':'Keep the speaker on the DJ console. Choose the USB master/record return or a line input fed by the master mix, then press Listen. An input may carry only the microphone; confirm the meter follows the music. Mac sound output does not need to change.'}
     if sys.platform!='darwin':return {'available':False,'routed':None,'candidates':[]}
     try:
         core=CoreAudio()
-        return describe_route(core.devices(),core.default_output(),input_name)
+        return describe_route(core.devices(),core.default_output(),input_name,mode)
     except (OSError,ValueError) as exc:
         return {'available':False,'routed':None,'candidates':[],'message':str(exc)}
 
 
-def set_music_output(id,input_name='BlackHole 2ch'):
+def set_music_output(id,input_name='BlackHole 2ch',mode='system'):
     if sys.platform!='darwin':raise ValueError('Output routing is available on macOS only')
-    core=CoreAudio();route=describe_route(core.devices(),core.default_output(),input_name)
+    core=CoreAudio();route=describe_route(core.devices(),core.default_output(),input_name,mode)
     if id not in {candidate['id'] for candidate in route['candidates']}:
-        raise ValueError('Choose a Multi-Output Device containing BlackHole and a second output. Refresh routing after changing Audio MIDI Setup.')
+        raise ValueError('Choose the BlackHole output for the DJ master copy.' if mode=='dj' else 'Choose a Multi-Output Device containing BlackHole and a second output. Refresh routing after changing Audio MIDI Setup.')
     core.set_output(id)
-    return routing_status(input_name)
+    return routing_status(input_name,mode)

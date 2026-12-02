@@ -66,7 +66,7 @@ class EventRuntime:
         for cue, age in due:
             self.trigger(cue, now, age)
 
-    def sample(self, now, *, slow=False, bpm=None):
+    def sample(self, now, *, slow=False, bpm=None, flash_limit=0, flash_low=.2):
         if not self.options.enabled:
             return None
         if not self.active:
@@ -75,7 +75,7 @@ class EventRuntime:
         age = (self.paused_at if self.paused_at is not None else now) - start
         if age < 0 and cue.source == 'live':return None
         result = envelope(cue, age, slow=slow, reduced=self.options.reduced_motion,
-                          ambient=self.options.ambient_level, bpm=bpm)
+                          ambient=self.options.ambient_level, bpm=bpm,flash_limit=flash_limit,flash_low=flash_low)
         # Keep the terminal target, so the next frame cannot jump back up.
         if result['done'] and cue.effect in (Preset.FINAL_RESOLUTION, Preset.OUTRO_FADE):
             self.resting = True
